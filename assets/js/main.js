@@ -18,12 +18,13 @@
   };
 
   /* ------------------------------------------------------------------------
-     Theme Toggle (Light / Dark)
+     Theme Toggle (Light / Dark) — Genie Lamp WebGL2 / Canvas Transition
      ------------------------------------------------------------------------ */
   const root = document.documentElement;
   const themeBtn = document.getElementById("theme-toggle");
-  const moonIcon = document.getElementById("theme-icon-moon");
-  const sunIcon = document.getElementById("theme-icon-sun");
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  const DARK_BG = "#121513";
+  let swapping = false;
 
   function applyTheme(theme) {
     root.dataset.theme = theme;
@@ -33,13 +34,22 @@
       /* ignore storage restrictions */
     }
     const isDark = theme === "dark";
-    if (moonIcon && sunIcon) {
-      moonIcon.style.display = isDark ? "none" : "block";
-      sunIcon.style.display = isDark ? "block" : "none";
-    }
-    if (themeBtn) {
+    const warmThemeAssets = () => {
+    getStylesCss();
+    getFontsCss();
+    document.querySelectorAll("img[src]").forEach((img) => {
+      const src = img.getAttribute("src");
+      if (src) asDataUrl(src);
+    });
+  };
+  setTimeout(warmThemeAssets, 600);
+
+  if (themeBtn) {
       themeBtn.setAttribute("aria-label", isDark ? "Switch to light theme" : "Switch to dark theme");
       themeBtn.setAttribute("aria-pressed", String(isDark));
+    }
+    if (themeMeta) {
+      themeMeta.setAttribute("content", isDark ? DARK_BG : "#157347");
     }
   }
 
@@ -52,9 +62,512 @@
   }
   applyTheme(initialTheme);
 
+  const assetCache = new Map();
+  const asDataUrl = (url) => {
+    if (!url) return Promise.resolve("");
+    if (url.startsWith("data:")) return Promise.resolve(url);
+    if (!assetCache.has(url)) {
+      assetCache.set(
+        url,
+        fetch(url)
+          .then((r) => {
+            if (!r.ok) throw new Error("fetch failed");
+            return r.blob();
+          })
+          .then(
+            (blob) =>
+              new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = reject;
+                reader.readAsDataURL(blob);
+              })
+          )
+          .catch(() => {
+            assetCache.delete(url);
+            return "";
+          })
+      );
+    }
+    return assetCache.get(url);
+  };
+
+  const LOCAL_FONTS = [
+    ["Space Grotesk", "400 700", "./assets/fonts/space-grotesk.woff2"],
+    ["DM Sans", "400 700", "./assets/fonts/dm-sans.woff2"],
+    ["DM Mono", "400", "./assets/fonts/dm-mono-400.woff2"],
+    ["DM Mono", "500", "./assets/fonts/dm-mono-500.woff2"],
+  ];
+
+  let fontsCssPromise = null;
+  const getFontsCss = () => {
+    if (!fontsCssPromise) {
+      fontsCssPromise = Promise.all(
+        LOCAL_FONTS.map(async ([fam, weight, url]) => {
+          const dataUrl = await asDataUrl(url);
+          if (!dataUrl) return "";
+          return `@font-face{font-family:"${fam}";font-style:normal;font-weight:${weight};src:url(${dataUrl}) format("woff2");}`;
+        })
+      )
+        .then((rules) => rules.join("\n"))
+        .catch(() => {
+          fontsCssPromise = null;
+          return "";
+        });
+    }
+    return fontsCssPromise;
+  };
+
+  let stylesCssPromise = null;
+  const getStylesCss = () => {
+    if (!stylesCssPromise) {
+      stylesCssPromise = fetch("./assets/css/styles.css")
+        .then((r) => {
+          if (!r.ok) throw new Error("css fetch failed");
+          return r.text();
+        })
+        .catch(() => {
+          stylesCssPromise = null;
+          let text = "";
+          for (const sheet of document.styleSheets) {
+            try {
+              for (const rule of sheet.cssRules) text += rule.cssText + "\n";
+            } catch (_) {
+              /* ignore cross-origin stylesheets */
+            }
+          }
+          return text;
+        });
+    }
+    return stylesCssPromise;
+  };
+
+  const darkPicture = async (W, H, dpr) => {
+    const iw = window.innerWidth || W;
+    const NS = "http://www.w3.org/1999/xhtml";
+    const htmlEl = document.createElementNS(NS, "html");
+    htmlEl.setAttribute("lang", "en");
+    htmlEl.setAttribute("data-theme", "dark");
+
+    const body = document.createElementNS(NS, "body");
+    body.style.cssText = `position:relative;width:${W}px;height:${H}px;margin:0;overflow:hidden;background:${DARK_BG};color:#f0f2ed;`;
+
+    const wait = [];
+    const put = (el, fixed) => {
+      if (!el) return;
+      const b = el.getBoundingClientRect();
+      if (b.bottom < -40 || b.top > H + 40 || !b.width || getComputedStyle(el).display === "none") return;
+
+      const clone = el.cloneNode(true);
+      const srcMedia = [...el.querySelectorAll("img,canvas")];
+      const dstMedia = [...clone.querySelectorAll("img,canvas")];
+
+      srcMedia.forEach((s, i) => {
+        const d = dstMedia[i];
+        const r = s.getBoundingClientRect();
+        if (s.tagName === "IMG") {
+          d.removeAttribute("loading");
+          d.removeAttribute("srcset");
+          const src = s.getAttribute("src");
+          d.removeAttribute("src");
+          if (r.bottom > -40 && r.top < H + 40 && src) {
+            wait.push(
+              asDataUrl(src).then((dataUrl) => {
+                if (dataUrl) d.src = dataUrl;
+              })
+            );
+          }
+        } else if (s.tagName === "CANVAS") {
+          const img = document.createElementNS(NS, "img");
+          img.style.cssText = "width:100%;height:100%;display:block;object-fit:cover;";
+          try {
+            if (r.bottom > -40 && r.top < H + 40) img.src = s.toDataURL("image/png");
+          } catch (_) {
+            /* ignore tainted canvas */
+          }
+          d.replaceWith(img);
+        }
+      });
+
+      const fe = el.firstElementChild;
+      if (
+        !fixed &&
+        fe &&
+        parseFloat(getComputedStyle(el).paddingTop) === 0 &&
+        Math.abs(fe.getBoundingClientRect().top - b.top) < 1
+      ) {
+        clone.firstElementChild.style.marginTop = "0";
+      }
+
+      clone.style.position = "absolute";
+      if (!fixed) {
+        clone.style.left = b.left + "px";
+        clone.style.top = b.top + "px";
+        clone.style.width = b.width + "px";
+        clone.style.height = b.height + "px";
+        clone.style.minHeight = "0";
+      } else {
+        const clonedBtn = clone.querySelector("#theme-toggle");
+        if (clonedBtn) clonedBtn.style.visibility = "hidden";
+      }
+      body.appendChild(clone);
+    };
+
+    document.querySelectorAll("main > *, footer.footer").forEach((el) => put(el, false));
+    put(document.querySelector("header.nav"), true);
+    const modal = document.getElementById("project-modal");
+    if (modal && modal.classList.contains("open")) put(modal, true);
+
+    const styleEl = document.createElementNS(NS, "style");
+    const [fontsCss, rawCss] = await Promise.all([getFontsCss(), getStylesCss()]);
+    const cssText = rawCss
+      .replace(/@font-face\s*\{[^}]*\}/g, "")
+      .replace(/:root\[data-theme="dark"\]/g, 'html[data-theme="dark"]')
+      .replace(/:root/g, "html");
+    styleEl.textContent =
+      fontsCss + "\n" + cssText + "\n*{transition:none!important;animation:none!important;}";
+
+    await Promise.all(wait);
+    htmlEl.appendChild(styleEl);
+    htmlEl.appendChild(body);
+
+    const xml = `<svg xmlns="http://www.w3.org/2000/svg" width="${iw}" height="${H}" viewBox="0 0 ${iw} ${H}"><foreignObject x="0" y="0" width="${W}" height="${H}">${new XMLSerializer().serializeToString(
+      htmlEl
+    )}</foreignObject></svg>`;
+
+    const img = new Image();
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
+    await img.decode();
+
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = DARK_BG;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, W, H, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  };
+
+  const clamp01 = (t) => Math.min(1, Math.max(0, t));
+  const mix = (a, b, t) => a + (b - a) * t;
+  const soft = (t) => t * t * t * (t * (t * 6 - 15) + 10);
+  const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+  const genieShape = (W, H, bx, by, q) => {
+    const bend = clamp01(q / 0.62);
+    const pull = clamp01((q - 0.2) / 0.8);
+    const s = pull * pull * (3 - 2 * pull) * mix(0.55, 1, pull);
+    const top = mix(0, by, easeInOutCubic(clamp01(bend * 1.25)));
+    const bot = mix(H, by, s);
+    const neck = mix(9, 3, s);
+    const le = mix(0, bx - neck, Math.pow(s, 1.15));
+    const re = mix(W, bx + neck, Math.pow(s, 0.72));
+    const at = (y) => {
+      const v = clamp01((y - by) / Math.max(1, bot - by));
+      const k = soft(v) * 0.8 + v * v * 0.2;
+      const b = easeInOutCubic(clamp01(bend * 1.55 - v * 0.55));
+      return [mix(le, mix(bx - neck, le, k), b), mix(re, mix(bx + neck, re, k), b)];
+    };
+    return {
+      top,
+      bot,
+      at,
+      shade: 0.45 * Math.min(1, bend * 3),
+      seen: Math.min(H, (bot - top) / mix(1, 0.5, s)),
+    };
+  };
+
+  let glKit = null;
+  const makeGL = () => {
+    const c = document.createElement("canvas");
+    const g = c.getContext("webgl2", { alpha: true, antialias: false, premultipliedAlpha: true });
+    if (!g) return null;
+
+    const compile = (type, src) => {
+      const sh = g.createShader(type);
+      g.shaderSource(sh, src);
+      g.compileShader(sh);
+      return sh;
+    };
+
+    const p = g.createProgram();
+    g.attachShader(
+      p,
+      compile(
+        g.VERTEX_SHADER,
+        `#version 300 es
+in vec4 a;in float d;uniform vec2 size;out vec2 e;out float v;out float below;
+void main(){e=a.zw;v=clamp(d,0.,1.);below=d;gl_Position=vec4(a.x/size.x*2.-1.,1.-a.y/size.y*2.,0.,1.);}`
+      )
+    );
+    g.attachShader(
+      p,
+      compile(
+        g.FRAGMENT_SHADER,
+        `#version 300 es
+precision highp float;in vec2 e;in float v;in float below;uniform vec2 size,cut;uniform float dpr,shade,len;uniform sampler2D pic;out vec4 o;
+void main(){float x=gl_FragCoord.x/dpr,w=max(e.y-e.x,.5);
+float side=min(x-e.x,e.y-x),end=(1.-below)*len,ins=clamp(side*dpr+.5,0.,1.)*clamp(end*dpr+.5,0.,1.);
+vec2 far=max(vec2(-side,-end),0.);float k=1.-clamp(length(far)/34.,0.,1.),dark=shade*.62*k*k*(1.-ins);
+vec3 col=texture(pic,vec2(clamp((x-e.x)/w,0.,1.),cut.x+v*cut.y)).rgb;
+o=vec4(col*ins,ins+dark);}`
+      )
+    );
+    g.linkProgram(p);
+    if (!g.getProgramParameter(p, g.LINK_STATUS)) return null;
+    g.useProgram(p);
+
+    const N = 96;
+    const data = new Float32Array((N + 4) * 2 * 5);
+    const buf = g.createBuffer();
+    const U = (n) => g.getUniformLocation(p, n);
+    const u = { size: U("size"), cut: U("cut"), dpr: U("dpr"), shade: U("shade"), len: U("len") };
+
+    g.bindBuffer(g.ARRAY_BUFFER, buf);
+    g.bufferData(g.ARRAY_BUFFER, data.byteLength, g.DYNAMIC_DRAW);
+    const A = g.getAttribLocation(p, "a");
+    const D = g.getAttribLocation(p, "d");
+    g.enableVertexAttribArray(A);
+    g.vertexAttribPointer(A, 4, g.FLOAT, false, 20, 0);
+    g.enableVertexAttribArray(D);
+    g.vertexAttribPointer(D, 1, g.FLOAT, false, 20, 16);
+
+    const tex = g.createTexture();
+    g.bindTexture(g.TEXTURE_2D, tex);
+    g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE);
+    g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE);
+    c.addEventListener("webglcontextlost", () => {
+      glKit = null;
+    });
+
+    return {
+      c,
+      load(pic) {
+        g.bindTexture(g.TEXTURE_2D, tex);
+        g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, pic);
+        if (g.getError()) throw new Error("texImage2D failed");
+        g.generateMipmap(g.TEXTURE_2D);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR_MIPMAP_LINEAR);
+      },
+      draw(W, H, dpr, bx, by, q) {
+        const { top, bot, at, shade, seen } = genieShape(W, H, bx, by, q);
+        const len = bot - top;
+        const pad = 34;
+        g.viewport(0, 0, c.width, c.height);
+        g.clearColor(0, 0, 0, 0);
+        g.clear(g.COLOR_BUFFER_BIT);
+        if (len < 1) return;
+
+        let n = 0;
+        const put = (y, d) => {
+          const [l, r] = at(Math.min(y, bot));
+          for (const x of [l - pad, r + pad]) {
+            data[n++] = x;
+            data[n++] = y;
+            data[n++] = l;
+            data[n++] = r;
+            data[n++] = d;
+          }
+        };
+        for (let i = 0; i <= N; i++) put(mix(top, bot, i / N), i / N);
+        put(bot + pad, 1 + pad / len);
+
+        g.bufferSubData(g.ARRAY_BUFFER, 0, data.subarray(0, n));
+        g.uniform2f(u.size, W, H);
+        g.uniform2f(u.cut, (H - seen) / H, seen / H);
+        g.uniform1f(u.dpr, dpr);
+        g.uniform1f(u.shade, shade);
+        g.uniform1f(u.len, len);
+        g.drawArrays(g.TRIANGLE_STRIP, 0, n / 5);
+      },
+    };
+  };
+
+  const getKit = () => {
+    if (glKit === null) {
+      try {
+        glKit = makeGL() || false;
+      } catch (_) {
+        glKit = false;
+      }
+    }
+    return glKit;
+  };
+
+  const genieFrame2D = (ctx, pic, W, H, dpr, bx, by, q) => {
+    const { top, bot, at, seen } = genieShape(W, H, bx, by, q);
+    const from = H - seen;
+    const step = 1;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, W * dpr, H * dpr);
+    if (bot - top < 1) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    for (let y = top; y < bot; y += step) {
+      const v = (y - top) / (bot - top);
+      const h = Math.min(step, bot - y);
+      const [l, r] = at(y + h / 2);
+      const sy = (from + v * seen) * dpr;
+      const sh = Math.max(0.5, (h / (bot - top)) * seen * dpr);
+      ctx.drawImage(pic, 0, Math.min(sy, pic.height - sh), pic.width, sh, l, y, r - l, h + 0.6);
+    }
+  };
+
+  let shot = null;
+  const shoot = () => {
+    const W = root.clientWidth;
+    const H = window.innerHeight;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const key = [W, H, window.scrollX, window.scrollY].join();
+    if (!shot || shot.key !== key || performance.now() - shot.t > 4000) {
+      shot = { key, W, H, dpr, t: performance.now(), pic: darkPicture(W, H, dpr).catch(() => null) };
+    }
+    return shot;
+  };
+
+  const warmThemeAssets = () => {
+    getStylesCss();
+    getFontsCss();
+    document.querySelectorAll("img[src]").forEach((img) => {
+      const src = img.getAttribute("src");
+      if (src) asDataUrl(src);
+    });
+  };
+  setTimeout(warmThemeAssets, 600);
+
   if (themeBtn) {
-    themeBtn.addEventListener("click", () => {
-      applyTheme(root.dataset.theme === "dark" ? "light" : "dark");
+    themeBtn.addEventListener("pointerdown", () => {
+      if (!swapping && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        getKit();
+        shoot();
+      }
+    });
+
+    themeBtn.addEventListener("click", async () => {
+      if (swapping) return;
+      swapping = true;
+
+      const toLight = root.dataset.theme === "dark";
+      const nextTheme = toLight ? "light" : "dark";
+      const done = () => {
+        root.classList.remove("swap");
+        swapping = false;
+      };
+
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        root.classList.add("swap");
+        applyTheme(nextTheme);
+        setTimeout(done, 60);
+        return;
+      }
+
+      const b = themeBtn.getBoundingClientRect();
+      const bx = b.left + themeBtn.offsetWidth / 2;
+      const by = b.top + themeBtn.offsetHeight / 2;
+      themeBtn.classList.add("on");
+      const { W, H, dpr, pic: job } = shoot();
+
+      const pic = await Promise.race([job, new Promise((r) => setTimeout(r, 2500, null))]);
+      root.classList.add("swap");
+
+      const end = () => {
+        themeBtn.classList.remove("on");
+        requestAnimationFrame(() => requestAnimationFrame(done));
+      };
+
+      if (!pic) {
+        root.classList.add("fade");
+        applyTheme(nextTheme);
+        setTimeout(() => {
+          root.classList.remove("fade");
+          end();
+        }, 600);
+        return;
+      }
+
+      let canvas;
+      let draw;
+      const size = () => {
+        canvas.width = Math.round(W * dpr);
+        canvas.height = Math.round(H * dpr);
+      };
+
+      try {
+        const k = getKit();
+        if (!k) throw new Error("no webgl2");
+        canvas = k.c;
+        size();
+        k.load(pic);
+        draw = (q) => k.draw(W, H, dpr, bx, by, q);
+      } catch (_) {
+        glKit = false;
+        canvas = document.createElement("canvas");
+        size();
+        const ctx = canvas.getContext("2d");
+        draw = (q) => genieFrame2D(ctx, pic, W, H, dpr, bx, by, q);
+      }
+
+      canvas.id = "genie";
+      canvas.style.opacity = "1";
+      canvas.style.width = W + "px";
+      canvas.style.height = H + "px";
+
+      const lamp = document.createElement("button");
+      lamp.type = "button";
+      lamp.className = "icon-btn theme-lamp";
+      lamp.setAttribute("aria-hidden", "true");
+      lamp.tabIndex = -1;
+      lamp.dataset.lampTheme = toLight ? "dark" : "light";
+      lamp.style.left = b.left + "px";
+      lamp.style.top = b.top + "px";
+      lamp.style.width = b.width + "px";
+      lamp.style.height = b.height + "px";
+      lamp.innerHTML = themeBtn.innerHTML
+        .replace('id="theme-icon-moon"', 'class="lamp-moon"')
+        .replace('id="theme-icon-sun"', 'class="lamp-sun"');
+
+      const T = toLight ? 900 : 950;
+      draw(toLight ? 0 : 1);
+      themeBtn.style.visibility = "hidden";
+      document.body.appendChild(canvas);
+      document.body.appendChild(lamp);
+      lamp.getBoundingClientRect();
+      lamp.dataset.lampTheme = nextTheme;
+      lamp.classList.add("on");
+      if (toLight) applyTheme("light");
+
+      let past = 0;
+      let last = 0;
+      let wait = 1;
+      const run = (t) => {
+        if (wait-- > 0) {
+          last = t;
+          draw(toLight ? 0 : 1);
+          requestAnimationFrame(run);
+          return;
+        }
+        past += Math.min(34, t - last);
+        last = t;
+        const k = clamp01(past / T);
+        draw(toLight ? k : 1 - k);
+        if (k < 1) {
+          requestAnimationFrame(run);
+          return;
+        }
+        if (!toLight) {
+          draw(0);
+          applyTheme("dark");
+        }
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            canvas.remove();
+            themeBtn.style.visibility = "";
+            lamp.remove();
+            end();
+          })
+        );
+      };
+      requestAnimationFrame(run);
     });
   }
 
